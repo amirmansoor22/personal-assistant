@@ -6,27 +6,25 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Minimal client for the Anthropic Messages API with tool use.
- * Must be called from a background thread (network I/O).
+ * Minimal client for the Gemini API (generateContent) with function calling.
+ * Gemini has a free tier through Google AI Studio. Must be called from a background thread.
  */
-class ClaudeClient(
+class GeminiClient(
     private val apiKey: String,
-    private val model: String = "claude-haiku-5-5"
+    private val model: String = "gemini-3.5-flash"
 ) {
-    fun send(messages: JSONArray, system: String, tools: JSONArray): JSONObject {
+    fun send(contents: JSONArray, system: String, declarations: JSONArray): JSONObject {
         val body = JSONObject()
-            .put("model", model)
-            .put("max_tokens", 1024)
-            .put("system", system)
-            .put("tools", tools)
-            .put("messages", messages)
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("contents", contents)
+            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", declarations)))
 
-        val conn = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+        val conn = url.openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
             conn.setRequestProperty("content-type", "application/json")
-            conn.setRequestProperty("x-api-key", apiKey)
-            conn.setRequestProperty("anthropic-version", "2023-06-01")
+            conn.setRequestProperty("x-goog-api-key", apiKey)
             conn.doOutput = true
             conn.connectTimeout = 15_000
             conn.readTimeout = 60_000

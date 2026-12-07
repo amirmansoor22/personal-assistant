@@ -4,6 +4,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.widget.Button
@@ -18,7 +19,7 @@ import java.util.concurrent.CountDownLatch
 class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val history = JSONArray()
+    private val history = JSONArray()   // Gemini "contents" list
     private lateinit var log: TextView
     private lateinit var input: EditText
     private lateinit var sendButton: Button
@@ -38,17 +39,16 @@ class MainActivity : Activity() {
     }
 
     private fun buildUi() {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
         }
 
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val keyInput = EditText(this).apply {
-            hint = "Paste your API key here"
+            hint = "Paste your Gemini API key here"
             setText(prefs.getString("api_key", "") ?: "")
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         root.addView(keyInput)
         root.addView(Button(this).apply {
@@ -86,15 +86,17 @@ class MainActivity : Activity() {
         if (text.isEmpty()) return
         val apiKey = getSharedPreferences("settings", MODE_PRIVATE).getString("api_key", null)
         if (apiKey.isNullOrBlank()) {
-            appendLog("⚠️ No API key set. Add it in settings.")
+            appendLog("⚠️ No API key saved yet. Paste it above and press Save key.")
             return
         }
         input.setText("")
         appendLog("🙂 $text")
-        history.put(JSONObject().put("role", "user").put("content", text))
+        history.put(JSONObject()
+            .put("role", "user")
+            .put("parts", JSONArray().put(JSONObject().put("text", text))))
         sendButton.isEnabled = false
 
-        val client = ClaudeClient(apiKey)
+        val client = GeminiClient(apiKey)
         Thread {
             try {
                 runTurn(client, depth = 0)
@@ -107,41 +109,41 @@ class MainActivity : Activity() {
     }
 
     /** Runs on a background thread. Loops while the model asks for tools. */
-    private fun runTurn(client: ClaudeClient, depth: Int) {
+    private fun runTurn(client: GeminiClient, depth: Int) {
         if (depth > 5) {
             post { appendLog("⚠️ Stopped after too many tool steps.") }
             return
         }
 
         val response = client.send(history, system, Tools.definitions)
-        val content = response.getJSONArray("content")
-        history.put(JSONObject().put("role", "assistant").put("content", content))
+        val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
+            ?: throw IllegalStateException("No answer from the model: $response")
+        val parts = candidate.optJSONObject("content")?.optJSONArray("parts")
+            ?: throw IllegalStateException("Empty answer (maybe blocked): $response")
 
-        val toolResults = JSONArray()
-        for (i in 0 until content.length()) {
-            val block = content.getJSONObject(i)
-            when (block.getString("type")) {
-                "text" -> {
-                    val reply = block.getString("text")
-                    post { appendLog("🤖 $reply") }
-                }
-                "tool_use" -> {
-                    val name = block.getString("name")
-                    val toolInput = block.getJSONObject("input")
-                    val result = runToolOnUiThread(name, toolInput)
-                    post { appendLog("🔧 $name → $result") }
-                    toolResults.put(
-                        JSONObject()
-                            .put("type", "tool_result")
-                            .put("tool_use_id", block.getString("id"))
-                            .put("content", result)
-                    )
-                }
+        history.put(JSONObject().put("role", "model").put("parts", parts))
+
+        val toolResponses = JSONArray()
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            if (part.has("text")) {
+                val reply = part.getString("text")
+                post { appendLog("🤖 $reply") }
+            }
+            val call = part.optJSONObject("functionCall")
+            if (call != null) {
+                val name = call.getString("name")
+                val args = call.optJSONObject("args") ?: JSONObject()
+                val result = runToolOnUiThread(name, args)
+                post { appendLog("🔧 $name → $result") }
+                toolResponses.put(JSONObject().put("functionResponse", JSONObject()
+                    .put("name", name)
+                    .put("response", JSONObject().put("result", result))))
             }
         }
 
-        if (response.optString("stop_reason") == "tool_use" && toolResults.length() > 0) {
-            history.put(JSONObject().put("role", "user").put("content", toolResults))
+        if (toolResponses.length() > 0) {
+            history.put(JSONObject().put("role", "user").put("parts", toolResponses))
             runTurn(client, depth + 1)
         }
     }

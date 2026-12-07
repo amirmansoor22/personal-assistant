@@ -77,16 +77,16 @@ object Tools {
     }
 
     private fun prop(type: String, description: String): JSONObject =
-        JSONObject().put("type", type).put("description", description)
+        JSONObject().put("type", type.uppercase()).put("description", description)
 
     private fun tool(name: String, description: String, properties: JSONObject, required: List<String>): JSONObject {
         val schema = JSONObject()
-            .put("type", "object")
+            .put("type", "OBJECT")
             .put("properties", properties)
             .put("required", JSONArray(required))
         return JSONObject()
             .put("name", name)
             .put("description", description)
-            .put("input_schema", schema)
+            .put("parameters", schema)
     }
 }
