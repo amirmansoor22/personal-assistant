@@ -1,103 +1,242 @@
 package com.example.assistant
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
 import android.text.InputType
-import android.text.method.ScrollingMovementMethod
-import android.widget.Button
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 
 class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val history = JSONArray()   // Gemini "contents" list
-    private lateinit var log: TextView
-    private lateinit var input: EditText
-    private lateinit var sendButton: Button
+    private var history = JSONArray()   // Gemini "contents" list for the current chat
 
-    private val system = """
-        You are a personal assistant running on the user's Android phone.
-        Reply in the same language the user writes in.
-        Use set_alarm and create_calendar_event when the user asks for them.
-        Those tools only open the system app with details prefilled; the user confirms there.
-        Never claim an alarm or event was saved; say it was prepared for the user to confirm.
-        Ask a short question if a required detail (time, date) is missing.
-    """.trimIndent()
+    private lateinit var chatScroll: ScrollView
+    private lateinit var chatContainer: LinearLayout
+    private lateinit var welcome: LinearLayout
+    private lateinit var input: EditText
+    private lateinit var sendButton: TextView
+
+    // Dark palette inspired by modern chat apps
+    private val colorBg = Color.parseColor("#131314")
+    private val colorSurface = Color.parseColor("#1E1F20")
+    private val colorUserBubble = Color.parseColor("#2B2C2F")
+    private val colorText = Color.parseColor("#E3E3E3")
+    private val colorMuted = Color.parseColor("#9AA0A6")
+    private val colorAccent = Color.parseColor("#8AB4F8")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = colorBg
+        window.navigationBarColor = colorBg
         buildUi()
     }
 
+    private fun systemPrompt(): String {
+        val now = SimpleDateFormat("yyyy-MM-dd HH:mm, EEEE", Locale.ENGLISH).format(Date())
+        return """
+            You are a personal assistant running on the user's Android phone.
+            Current local time: $now (Unix epoch milliseconds: ${System.currentTimeMillis()}).
+            Reply in the same language the user writes in.
+            Use set_alarm and create_calendar_event when the user asks for them.
+            Those tools only open the system app with details prefilled; the user confirms there.
+            Never claim an alarm or event was saved; say it was prepared for the user to confirm.
+            Ask a short question if a required detail (time, date) is missing.
+        """.trimIndent()
+    }
+
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun rounded(color: Int, radiusDp: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+    }
+
     private fun buildUi() {
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setBackgroundColor(colorBg)
         }
 
-        val keyInput = EditText(this).apply {
-            hint = "Paste your Gemini API key here"
-            setText(prefs.getString("api_key", "") ?: "")
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        // Top bar: new chat (left), title, settings (right)
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        root.addView(keyInput)
-        root.addView(Button(this).apply {
-            text = "Save key"
-            setOnClickListener {
-                prefs.edit().putString("api_key", keyInput.text.toString().trim()).apply()
-                appendLog("✅ API key saved.")
-            }
+        topBar.addView(iconButton("＋") { newChat() })
+        topBar.addView(TextView(this).apply {
+            text = "Assistant"
+            textSize = 20f
+            setTextColor(colorText)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { leftMargin = dp(8) }
         })
+        topBar.addView(iconButton("⚙") { showSettings() })
+        root.addView(topBar)
 
-        val scroll = ScrollView(this)
-        log = TextView(this).apply {
-            setTextIsSelectable(true)
-            movementMethod = ScrollingMovementMethod()
+        // Chat area
+        chatContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        scroll.addView(log)
-        root.addView(scroll, LinearLayout.LayoutParams(
+        welcome = buildWelcome()
+        chatContainer.addView(welcome)
+
+        chatScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(chatContainer)
+        }
+        root.addView(chatScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        input = EditText(this).apply { hint = "Type or speak a message" }
-        root.addView(input)
+        // Bottom input bar: text, mic, send
+        val inputBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(colorSurface, 28)
+            setPadding(dp(16), dp(4), dp(8), dp(4))
+        }
+        input = EditText(this).apply {
+            hint = "اسأل المساعد"
+            setHintTextColor(colorMuted)
+            setTextColor(colorText)
+            background = null
+            maxLines = 4
+        }
+        inputBar.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        inputBar.addView(iconButton("🎤") { startVoiceInput() })
+        sendButton = iconButton("➤") { onSend() }
+        inputBar.addView(sendButton)
 
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val micButton = Button(this).apply {
-            text = "🎤"
-            setOnClickListener { startVoiceInput() }
-        }
-        sendButton = Button(this).apply {
-            text = "Send"
-            setOnClickListener { onSend() }
-        }
-        row.addView(micButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(sendButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(row)
+        val bottom = LinearLayout(this).apply { setPadding(dp(12), dp(8), dp(12), dp(12)) }
+        bottom.addView(inputBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(bottom)
 
         setContentView(root)
     }
 
-    /** Opens the system speech recognizer. The recognized text goes into the input box so the user can check it before sending. */
+    private fun iconButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 20f
+        setTextColor(colorText)
+        gravity = Gravity.CENTER
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setOnClickListener { onClick() }
+    }
+
+    private fun buildWelcome(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(8), dp(32), dp(8), dp(8))
+        addView(TextView(this@MainActivity).apply {
+            text = "مرحباً 👋"
+            textSize = 32f
+            setTextColor(colorAccent)
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = "كيف أستطيع مساعدتك اليوم؟"
+            textSize = 26f
+            setTextColor(colorMuted)
+        })
+        for (suggestion in listOf(
+            "ذكّرني الساعة 7 صباحاً",
+            "أضف موعداً غداً الساعة 5 مساءً",
+            "اضبط منبهاً بعد ساعة"
+        )) {
+            addView(suggestionChip(suggestion))
+        }
+    }
+
+    private fun suggestionChip(label: String): TextView = TextView(this).apply {
+        text = label
+        textSize = 16f
+        setTextColor(colorText)
+        background = rounded(colorSurface, 16)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(12) }
+        setOnClickListener {
+            input.setText(label)
+            input.setSelection(label.length)
+        }
+    }
+
+    private fun addMessage(text: String, fromUser: Boolean) {
+        welcome.visibility = View.GONE
+        chatContainer.addView(TextView(this).apply {
+            this.text = text
+            textSize = 17f
+            setTextColor(colorText)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = if (fromUser) rounded(colorUserBubble, 20) else null
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply {
+                    gravity = if (fromUser) Gravity.END else Gravity.START
+                    topMargin = dp(10)
+                }
+        })
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun newChat() {
+        history = JSONArray()
+        chatContainer.removeAllViews()
+        welcome.visibility = View.VISIBLE
+        chatContainer.addView(welcome)
+    }
+
+    private fun showSettings() {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val keyInput = EditText(this).apply {
+            hint = "Gemini API key"
+            setText(prefs.getString("api_key", "") ?: "")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("الإعدادات")
+            .setMessage("مفتاح Gemini API (مجاني من aistudio.google.com/apikey)")
+            .setView(keyInput)
+            .setPositiveButton("حفظ") { _, _ ->
+                prefs.edit().putString("api_key", keyInput.text.toString().trim()).apply()
+                Toast.makeText(this, "تم حفظ المفتاح", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    /** Opens the system speech recognizer. The text goes into the input box so the user can check it before sending. */
     private fun startVoiceInput() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "تكلم الآن")
         }
         if (intent.resolveActivity(packageManager) == null) {
-            appendLog("⚠️ Speech recognition is not available on this phone.")
+            addMessage("⚠️ التعرف على الصوت غير متوفر في هذا الهاتف.", false)
             return
         }
         startActivityForResult(intent, REQ_SPEECH)
@@ -120,11 +259,11 @@ class MainActivity : Activity() {
         if (text.isEmpty()) return
         val apiKey = getSharedPreferences("settings", MODE_PRIVATE).getString("api_key", null)
         if (apiKey.isNullOrBlank()) {
-            appendLog("⚠️ No API key saved yet. Paste it above and press Save key.")
+            addMessage("⚠️ لا يوجد مفتاح محفوظ بعد. افتح الإعدادات ⚙ وأدخله.", false)
             return
         }
         input.setText("")
-        appendLog("🙂 $text")
+        addMessage(text, true)
         history.put(JSONObject()
             .put("role", "user")
             .put("parts", JSONArray().put(JSONObject().put("text", text))))
@@ -135,7 +274,7 @@ class MainActivity : Activity() {
             try {
                 runTurn(client, depth = 0)
             } catch (e: Exception) {
-                post { appendLog("⚠️ ${e.message}") }
+                post { addMessage("⚠️ ${e.message}", false) }
             } finally {
                 post { sendButton.isEnabled = true }
             }
@@ -145,11 +284,11 @@ class MainActivity : Activity() {
     /** Runs on a background thread. Loops while the model asks for tools. */
     private fun runTurn(client: GeminiClient, depth: Int) {
         if (depth > 5) {
-            post { appendLog("⚠️ Stopped after too many tool steps.") }
+            post { addMessage("⚠️ Stopped after too many tool steps.", false) }
             return
         }
 
-        val response = client.send(history, system, Tools.definitions)
+        val response = client.send(history, systemPrompt(), Tools.definitions)
         val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
             ?: throw IllegalStateException("No answer from the model: $response")
         val parts = candidate.optJSONObject("content")?.optJSONArray("parts")
@@ -162,14 +301,14 @@ class MainActivity : Activity() {
             val part = parts.getJSONObject(i)
             if (part.has("text")) {
                 val reply = part.getString("text")
-                post { appendLog("🤖 $reply") }
+                post { addMessage(reply, false) }
             }
             val call = part.optJSONObject("functionCall")
             if (call != null) {
                 val name = call.getString("name")
                 val args = call.optJSONObject("args") ?: JSONObject()
                 val result = runToolOnUiThread(name, args)
-                post { appendLog("🔧 $name → $result") }
+                post { addMessage("🔧 $name → $result", false) }
                 toolResponses.put(JSONObject().put("functionResponse", JSONObject()
                     .put("name", name)
                     .put("response", JSONObject().put("result", result))))
@@ -199,10 +338,6 @@ class MainActivity : Activity() {
     }
 
     private fun post(action: () -> Unit) = mainHandler.post(action)
-
-    private fun appendLog(line: String) {
-        log.append(line + "\n\n")
-    }
 
     companion object {
         private const val REQ_SPEECH = 1001
