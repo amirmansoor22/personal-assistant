@@ -26,8 +26,8 @@ class GeminiClient(
             conn.setRequestProperty("content-type", "application/json")
             conn.setRequestProperty("x-goog-api-key", apiKey)
             conn.doOutput = true
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 60_000
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 150_000
 
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
 

@@ -426,7 +426,7 @@ class MainActivity : Activity() {
             try {
                 runTurn(client, depth = 0)
             } catch (e: Exception) {
-                post { addMessage("⚠️ ${e.message}", false, speak = false) }
+                post { addMessage(friendlyError(e), false, speak = false) }
             } finally {
                 post { sendButton.isEnabled = true }
             }
@@ -492,6 +492,17 @@ class MainActivity : Activity() {
         }
         latch.await()
         return result.get()
+    }
+
+    private fun friendlyError(e: Exception): String {
+        val msg = e.message.orEmpty()
+        return when {
+            msg.contains("timeout", ignoreCase = true) ->
+                "⚠️ انتهت مهلة الاتصال. تحقق من الإنترنت، وإن كان الملف كبيراً فجرّب ملفاً أصغر، ثم حاول مرة أخرى."
+            msg.contains("API error 429") ->
+                "⚠️ وصلت إلى الحد المجاني من الطلبات. انتظر دقيقة ثم حاول مرة أخرى."
+            else -> "⚠️ $msg"
+        }
     }
 
     private fun post(action: () -> Unit) = mainHandler.post(action)
