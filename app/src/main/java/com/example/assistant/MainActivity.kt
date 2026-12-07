@@ -51,6 +51,8 @@ class MainActivity : Activity() {
     private var pendingName: String? = null
     private var tts: TextToSpeech? = null
     private var speakReplies = false
+    private var busy = false
+    private lateinit var statusLine: TextView
 
     private val colorBg = Color.parseColor("#131314")
     private val colorSurface = Color.parseColor("#1E1F20")
@@ -145,6 +147,16 @@ class MainActivity : Activity() {
         root.addView(chatScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // Status line shown while the assistant is answering
+        statusLine = TextView(this).apply {
+            text = "⏳ المساعد يفكر..."
+            setTextColor(colorMuted)
+            textSize = 14f
+            visibility = View.GONE
+            setPadding(dp(20), dp(4), dp(20), 0)
+        }
+        root.addView(statusLine)
+
         // Attachment label (shown when a file is attached)
         attachLabel = TextView(this).apply {
             setTextColor(colorAccent)
@@ -167,7 +179,9 @@ class MainActivity : Activity() {
             setHintTextColor(colorMuted)
             setTextColor(colorText)
             background = null
-            maxLines = 4
+            maxLines = 6
+            textSize = 18f
+            minHeight = dp(52)
         }
         inputBar.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         inputBar.addView(iconButton("🎤") { startVoiceInput() })
@@ -187,7 +201,7 @@ class MainActivity : Activity() {
         textSize = 20f
         setTextColor(colorText)
         gravity = Gravity.CENTER
-        setPadding(dp(10), dp(8), dp(10), dp(8))
+        setPadding(dp(14), dp(12), dp(14), dp(12))
         setOnClickListener { onClick() }
     }
 
@@ -400,6 +414,10 @@ class MainActivity : Activity() {
     private fun onSend() {
         val text = input.text.toString().trim()
         if (text.isEmpty() && pendingData == null) return
+        if (busy) {
+            Toast.makeText(this, "انتظر حتى يكمل المساعد الرد السابق", Toast.LENGTH_SHORT).show()
+            return
+        }
         val apiKey = getSharedPreferences("settings", MODE_PRIVATE).getString("api_key", null)
         if (apiKey.isNullOrBlank()) {
             addMessage("⚠️ لا يوجد مفتاح محفوظ بعد. افتح الإعدادات ⚙ وأدخله.", false, speak = false)
@@ -419,7 +437,8 @@ class MainActivity : Activity() {
         input.setText("")
         addMessage(shownText, true)
         history.put(JSONObject().put("role", "user").put("parts", parts))
-        sendButton.isEnabled = false
+        busy = true
+        statusLine.visibility = View.VISIBLE
 
         val client = GeminiClient(apiKey)
         Thread {
@@ -428,7 +447,10 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 post { addMessage(friendlyError(e), false, speak = false) }
             } finally {
-                post { sendButton.isEnabled = true }
+                post {
+                    busy = false
+                    statusLine.visibility = View.GONE
+                }
             }
         }.start()
     }
