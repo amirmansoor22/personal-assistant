@@ -2,6 +2,7 @@ package com.example.assistant
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -86,6 +87,36 @@ object Tools {
             listOf("name")
         ))
         .put(tool(
+            "read_notifications",
+            "Read the most recent phone notifications. Use only when the user asks about their notifications.",
+            JSONObject().put("limit", prop("INTEGER", "How many to return, 1-30")),
+            listOf()
+        ))
+        .put(tool(
+            "read_screen",
+            "Read the text currently visible on the phone screen. Use only when the user asks what is on the screen.",
+            JSONObject(),
+            listOf()
+        ))
+        .put(tool(
+            "tap_on_screen",
+            "Tap a visible button or item on the screen that has this text. The user must approve it.",
+            JSONObject().put("text", prop("STRING", "Visible text of the item to tap")),
+            listOf("text")
+        ))
+        .put(tool(
+            "type_on_screen",
+            "Type text into the focused text field. The user must approve it.",
+            JSONObject().put("text", prop("STRING", "Text to type")),
+            listOf("text")
+        ))
+        .put(tool(
+            "go_back",
+            "Press the phone's back button. The user must approve it.",
+            JSONObject(),
+            listOf()
+        ))
+        .put(tool(
             "open_app",
             "Open an installed app by its name, for example WhatsApp or YouTube.",
             JSONObject().put("app_name", prop("STRING", "Name of the app as shown on the phone")),
@@ -93,7 +124,29 @@ object Tools {
         ))
 
     /** Runs a tool on the UI thread and returns a short result for the model. */
-    fun execute(context: Context, name: String, input: JSONObject): String {
+    private val needsApproval = setOf("tap_on_screen", "type_on_screen", "go_back")
+
+    /** Runs a tool and calls [done] with the result. Screen-changing actions wait for the user's approval. */
+    fun execute(context: Context, name: String, input: JSONObject, done: (String) -> Unit) {
+        if (name !in needsApproval) {
+            done(executeSync(context, name, input))
+            return
+        }
+        val description = when (name) {
+            "tap_on_screen" -> "الضغط على \"" + input.optString("text") + "\" في الشاشة"
+            "type_on_screen" -> "كتابة \"" + input.optString("text") + "\" في الحقل المفتوح"
+            else -> "الرجوع إلى الشاشة السابقة"
+        }
+        AlertDialog.Builder(context)
+            .setTitle("موافقة على إجراء")
+            .setMessage("المساعد يريد: " + description + "\n\nهل توافق؟")
+            .setPositiveButton("موافق") { _, _ -> done(executeSync(context, name, input)) }
+            .setNegativeButton("رفض") { _, _ -> done("The user declined this action.") }
+            .setOnCancelListener { done("The user declined this action.") }
+            .show()
+    }
+
+    private fun executeSync(context: Context, name: String, input: JSONObject): String {
         return when (name) {
             "set_alarm" -> {
                 val intent = Intent(AlarmClock.ACTION_SET_ALARM)
@@ -191,6 +244,39 @@ object Tools {
                     }
                 }
                 if (lines.isEmpty()) "No contact matches \"" + name + "\"." else lines.joinToString("\n")
+            }
+
+            "read_notifications" -> {
+                if (!NotificationStore.listenerConnected) {
+                    return "Notification access is not enabled. Ask the user to enable it from the app settings."
+                }
+                val count = input.optDouble("limit", 10.0).toInt().coerceIn(1, 30)
+                val items = NotificationStore.latest(count)
+                if (items.isEmpty()) "No notifications stored yet." else items.joinToString("\n")
+            }
+
+            "read_screen" -> {
+                val service = AssistantAccessibilityService.instance
+                    ?: return "Accessibility service is not enabled. Ask the user to enable it from the app settings."
+                service.readScreenText()
+            }
+
+            "tap_on_screen" -> {
+                val service = AssistantAccessibilityService.instance
+                    ?: return "Accessibility service is not enabled. Ask the user to enable it from the app settings."
+                service.tapByText(input.getString("text"))
+            }
+
+            "type_on_screen" -> {
+                val service = AssistantAccessibilityService.instance
+                    ?: return "Accessibility service is not enabled. Ask the user to enable it from the app settings."
+                service.typeText(input.getString("text"))
+            }
+
+            "go_back" -> {
+                val service = AssistantAccessibilityService.instance
+                    ?: return "Accessibility service is not enabled. Ask the user to enable it from the app settings."
+                service.goBack()
             }
 
             "open_app" -> {

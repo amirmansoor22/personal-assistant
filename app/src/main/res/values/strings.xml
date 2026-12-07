@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">مساعدي الخاص</string>
+    <string name="accessibility_description">يقرأ مساعدي الخاص النص الظاهر على الشاشة، وينفذ الضغط أو الكتابة بعد موافقتك فقط.</string>
 </resources>

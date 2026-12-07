@@ -28,6 +28,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : Activity() {
 
@@ -91,6 +92,9 @@ class MainActivity : Activity() {
             If the user attaches a file, read it and answer their question about it.
             Use find_contact to get a phone number from a name before sending a message or calling.
             Use search_calendar to check the user's schedule before suggesting a time.
+            Use read_notifications and read_screen only when the user asks about them.
+            You may use tap_on_screen, type_on_screen or go_back, but the user approves each one.
+            Before using them, say briefly what you are about to do.
         """.trimIndent()
     }
 
@@ -301,7 +305,27 @@ class MainActivity : Activity() {
                 settings.edit().putString("api_key", keyInput.text.toString().trim()).apply()
                 Toast.makeText(this, "تم حفظ المفتاح", Toast.LENGTH_SHORT).show()
             }
+            .setNeutralButton("خدمات الهاتف") { _, _ -> showServices() }
             .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    /** Opens the phone settings screens the optional features need. */
+    private fun showServices() {
+        val options = arrayOf(
+            "إمكانية الوصول (قراءة الشاشة والمساعدة في الضغط)",
+            "الوصول إلى الإشعارات (قراءة الإشعارات)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("تفعيل الخدمات")
+            .setItems(options) { _, which ->
+                val action = if (which == 0) {
+                    android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS
+                } else {
+                    android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                }
+                startActivity(Intent(action))
+            }
             .show()
     }
 
@@ -451,20 +475,23 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Tools start Activities, so they must run on the UI thread. Blocks until done. */
+    /** Tools start Activities and dialogs, so they run on the UI thread. Blocks until the result is ready. */
     private fun runToolOnUiThread(name: String, input: JSONObject): String {
-        var result = ""
+        val result = AtomicReference("")
         val latch = CountDownLatch(1)
         runOnUiThread {
-            result = try {
-                Tools.execute(this, name, input)
+            try {
+                Tools.execute(this, name, input) { r ->
+                    result.set(r)
+                    latch.countDown()
+                }
             } catch (e: Exception) {
-                "Error: ${e.message}"
+                result.set("Error: " + e.message)
+                latch.countDown()
             }
-            latch.countDown()
         }
         latch.await()
-        return result
+        return result.get()
     }
 
     private fun post(action: () -> Unit) = mainHandler.post(action)
