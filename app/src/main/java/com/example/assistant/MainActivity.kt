@@ -1,15 +1,19 @@
 package com.example.assistant
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.text.InputType
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -28,15 +32,25 @@ import java.util.concurrent.CountDownLatch
 class MainActivity : Activity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var history = JSONArray()   // Gemini "contents" list for the current chat
+    private val prefs by lazy { getSharedPreferences("chat", MODE_PRIVATE) }
+
+    private var history = JSONArray()        // Gemini "contents" for the current chat
+    private var displayList = JSONArray()    // what is shown on screen: {u: fromUser, t: text}
 
     private lateinit var chatScroll: ScrollView
     private lateinit var chatContainer: LinearLayout
     private lateinit var welcome: LinearLayout
     private lateinit var input: EditText
     private lateinit var sendButton: TextView
+    private lateinit var ttsButton: TextView
+    private lateinit var attachLabel: TextView
 
-    // Dark palette inspired by modern chat apps
+    private var pendingMime: String? = null
+    private var pendingData: String? = null
+    private var pendingName: String? = null
+    private var tts: TextToSpeech? = null
+    private var speakReplies = false
+
     private val colorBg = Color.parseColor("#131314")
     private val colorSurface = Color.parseColor("#1E1F20")
     private val colorUserBubble = Color.parseColor("#2B2C2F")
@@ -49,6 +63,18 @@ class MainActivity : Activity() {
         window.statusBarColor = colorBg
         window.navigationBarColor = colorBg
         buildUi()
+        restoreChat()
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) tts?.setLanguage(Locale("ar"))
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_PERMS)
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        super.onDestroy()
     }
 
     private fun systemPrompt(): String {
@@ -56,11 +82,13 @@ class MainActivity : Activity() {
         return """
             You are a personal assistant running on the user's Android phone.
             Current local time: $now (Unix epoch milliseconds: ${System.currentTimeMillis()}).
-            Reply in the same language the user writes in.
-            Use set_alarm and create_calendar_event when the user asks for them.
-            Those tools only open the system app with details prefilled; the user confirms there.
-            Never claim an alarm or event was saved; say it was prepared for the user to confirm.
-            Ask a short question if a required detail (time, date) is missing.
+            Reply in the same language the user writes in. Keep replies short and clear.
+            Use the tools when the user asks for an action. Tools only open the relevant app
+            with details prefilled; the user confirms there. Never claim something was sent,
+            saved or called; say it was prepared for the user to confirm.
+            For reminders, convert the requested time to epoch milliseconds using the current time above.
+            Ask a short question if a required detail (time, number, name) is missing.
+            If the user attaches a file, read it and answer their question about it.
         """.trimIndent()
     }
 
@@ -78,7 +106,7 @@ class MainActivity : Activity() {
             setBackgroundColor(colorBg)
         }
 
-        // Top bar: new chat (left), title, settings (right)
+        // Top bar: new chat, title, speak toggle, settings
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -92,6 +120,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { leftMargin = dp(8) }
         })
+        ttsButton = iconButton("🔇") { toggleSpeak() }
+        topBar.addView(ttsButton)
         topBar.addView(iconButton("⚙") { showSettings() })
         root.addView(topBar)
 
@@ -102,7 +132,6 @@ class MainActivity : Activity() {
         }
         welcome = buildWelcome()
         chatContainer.addView(welcome)
-
         chatScroll = ScrollView(this).apply {
             isFillViewport = true
             addView(chatContainer)
@@ -110,13 +139,23 @@ class MainActivity : Activity() {
         root.addView(chatScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Bottom input bar: text, mic, send
+        // Attachment label (shown when a file is attached)
+        attachLabel = TextView(this).apply {
+            setTextColor(colorAccent)
+            textSize = 14f
+            visibility = View.GONE
+            setPadding(dp(20), dp(4), dp(20), 0)
+        }
+        root.addView(attachLabel)
+
+        // Bottom input bar: attach, text, mic, send
         val inputBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = rounded(colorSurface, 28)
-            setPadding(dp(16), dp(4), dp(8), dp(4))
+            setPadding(dp(12), dp(4), dp(8), dp(4))
         }
+        inputBar.addView(iconButton("📎") { pickFile() })
         input = EditText(this).apply {
             hint = "اسأل المساعد"
             setHintTextColor(colorMuted)
@@ -142,7 +181,7 @@ class MainActivity : Activity() {
         textSize = 20f
         setTextColor(colorText)
         gravity = Gravity.CENTER
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setPadding(dp(10), dp(8), dp(10), dp(8))
         setOnClickListener { onClick() }
     }
 
@@ -161,8 +200,9 @@ class MainActivity : Activity() {
         })
         for (suggestion in listOf(
             "ذكّرني الساعة 7 صباحاً",
-            "أضف موعداً غداً الساعة 5 مساءً",
-            "اضبط منبهاً بعد ساعة"
+            "أرسل رسالة واتساب لصديقي",
+            "اضبط منبهاً بعد ساعة",
+            "لخّص لي الملف الذي سأرفعه"
         )) {
             addView(suggestionChip(suggestion))
         }
@@ -183,7 +223,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addMessage(text: String, fromUser: Boolean) {
+    /** Adds a message to the screen and saves it. Speaks replies when speech is on. */
+    private fun addMessage(text: String, fromUser: Boolean, speak: Boolean = true) {
+        displayList.put(JSONObject().put("u", fromUser).put("t", text))
+        showBubble(text, fromUser)
+        prefs.edit().putString("display", displayList.toString()).apply()
+        if (!fromUser && speak && speakReplies) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reply")
+        }
+    }
+
+    private fun showBubble(text: String, fromUser: Boolean) {
         welcome.visibility = View.GONE
         chatContainer.addView(TextView(this).apply {
             this.text = text
@@ -201,18 +251,43 @@ class MainActivity : Activity() {
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
+    private fun restoreChat() {
+        history = JSONArray(prefs.getString("history", "[]"))
+        displayList = JSONArray(prefs.getString("display", "[]"))
+        for (i in 0 until displayList.length()) {
+            val m = displayList.getJSONObject(i)
+            showBubble(m.getString("t"), m.getBoolean("u"))
+        }
+        speakReplies = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("speak", false)
+        updateTtsButton()
+    }
+
     private fun newChat() {
         history = JSONArray()
+        displayList = JSONArray()
+        prefs.edit().clear().apply()
         chatContainer.removeAllViews()
         welcome.visibility = View.VISIBLE
         chatContainer.addView(welcome)
+        clearAttachment()
+    }
+
+    private fun toggleSpeak() {
+        speakReplies = !speakReplies
+        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("speak", speakReplies).apply()
+        updateTtsButton()
+        Toast.makeText(this, if (speakReplies) "الرد الصوتي مفعّل" else "الرد الصوتي متوقف", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateTtsButton() {
+        ttsButton.text = if (speakReplies) "🔊" else "🔇"
     }
 
     private fun showSettings() {
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val settings = getSharedPreferences("settings", MODE_PRIVATE)
         val keyInput = EditText(this).apply {
             hint = "Gemini API key"
-            setText(prefs.getString("api_key", "") ?: "")
+            setText(settings.getString("api_key", "") ?: "")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setPadding(dp(20), dp(12), dp(20), dp(12))
         }
@@ -221,11 +296,49 @@ class MainActivity : Activity() {
             .setMessage("مفتاح Gemini API (مجاني من aistudio.google.com/apikey)")
             .setView(keyInput)
             .setPositiveButton("حفظ") { _, _ ->
-                prefs.edit().putString("api_key", keyInput.text.toString().trim()).apply()
+                settings.edit().putString("api_key", keyInput.text.toString().trim()).apply()
                 Toast.makeText(this, "تم حفظ المفتاح", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("إلغاء", null)
             .show()
+    }
+
+    /** Opens the system file picker for an image or PDF. */
+    private fun pickFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "application/pdf"))
+        startActivityForResult(intent, REQ_FILE)
+    }
+
+    private fun loadAttachment(uri: android.net.Uri) {
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        val bytes = try {
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } catch (e: Exception) {
+            null
+        }
+        if (bytes == null) {
+            addMessage("⚠️ تعذر فتح الملف.", false, speak = false)
+            return
+        }
+        if (bytes.size > 15_000_000) {
+            addMessage("⚠️ الملف كبير جداً، الحد الأقصى 15 ميغابايت.", false, speak = false)
+            return
+        }
+        pendingMime = mime
+        pendingData = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        pendingName = uri.lastPathSegment ?: "ملف"
+        attachLabel.text = "📎 $pendingName"
+        attachLabel.visibility = View.VISIBLE
+    }
+
+    private fun clearAttachment() {
+        pendingMime = null
+        pendingData = null
+        pendingName = null
+        attachLabel.visibility = View.GONE
     }
 
     /** Opens the system speech recognizer. The text goes into the input box so the user can check it before sending. */
@@ -236,7 +349,7 @@ class MainActivity : Activity() {
             putExtra(RecognizerIntent.EXTRA_PROMPT, "تكلم الآن")
         }
         if (intent.resolveActivity(packageManager) == null) {
-            addMessage("⚠️ التعرف على الصوت غير متوفر في هذا الهاتف.", false)
+            addMessage("⚠️ التعرف على الصوت غير متوفر في هذا الهاتف.", false, speak = false)
             return
         }
         startActivityForResult(intent, REQ_SPEECH)
@@ -245,28 +358,41 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_SPEECH && resultCode == RESULT_OK) {
-            val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                input.setText(spoken)
-                input.setSelection(spoken.length)
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_SPEECH -> {
+                val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) {
+                    input.setText(spoken)
+                    input.setSelection(spoken.length)
+                }
             }
+            REQ_FILE -> data?.data?.let { loadAttachment(it) }
         }
     }
 
     private fun onSend() {
         val text = input.text.toString().trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() && pendingData == null) return
         val apiKey = getSharedPreferences("settings", MODE_PRIVATE).getString("api_key", null)
         if (apiKey.isNullOrBlank()) {
-            addMessage("⚠️ لا يوجد مفتاح محفوظ بعد. افتح الإعدادات ⚙ وأدخله.", false)
+            addMessage("⚠️ لا يوجد مفتاح محفوظ بعد. افتح الإعدادات ⚙ وأدخله.", false, speak = false)
             return
         }
+
+        val parts = JSONArray()
+        if (text.isNotEmpty()) parts.put(JSONObject().put("text", text))
+        val shownText = if (pendingName != null) "📎 $pendingName\n$text".trim() else text
+        val data = pendingData
+        val mime = pendingMime
+        if (data != null && mime != null) {
+            parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", mime).put("data", data)))
+        }
+        clearAttachment()
+
         input.setText("")
-        addMessage(text, true)
-        history.put(JSONObject()
-            .put("role", "user")
-            .put("parts", JSONArray().put(JSONObject().put("text", text))))
+        addMessage(shownText, true)
+        history.put(JSONObject().put("role", "user").put("parts", parts))
         sendButton.isEnabled = false
 
         val client = GeminiClient(apiKey)
@@ -274,7 +400,7 @@ class MainActivity : Activity() {
             try {
                 runTurn(client, depth = 0)
             } catch (e: Exception) {
-                post { addMessage("⚠️ ${e.message}", false) }
+                post { addMessage("⚠️ ${e.message}", false, speak = false) }
             } finally {
                 post { sendButton.isEnabled = true }
             }
@@ -284,7 +410,7 @@ class MainActivity : Activity() {
     /** Runs on a background thread. Loops while the model asks for tools. */
     private fun runTurn(client: GeminiClient, depth: Int) {
         if (depth > 5) {
-            post { addMessage("⚠️ Stopped after too many tool steps.", false) }
+            post { addMessage("⚠️ Stopped after too many tool steps.", false, speak = false) }
             return
         }
 
@@ -308,7 +434,7 @@ class MainActivity : Activity() {
                 val name = call.getString("name")
                 val args = call.optJSONObject("args") ?: JSONObject()
                 val result = runToolOnUiThread(name, args)
-                post { addMessage("🔧 $name → $result", false) }
+                post { addMessage("🔧 $name → $result", false, speak = false) }
                 toolResponses.put(JSONObject().put("functionResponse", JSONObject()
                     .put("name", name)
                     .put("response", JSONObject().put("result", result))))
@@ -318,6 +444,8 @@ class MainActivity : Activity() {
         if (toolResponses.length() > 0) {
             history.put(JSONObject().put("role", "user").put("parts", toolResponses))
             runTurn(client, depth + 1)
+        } else {
+            prefs.edit().putString("history", history.toString()).apply()
         }
     }
 
@@ -341,5 +469,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_SPEECH = 1001
+        private const val REQ_FILE = 1002
+        private const val REQ_PERMS = 1003
     }
 }
