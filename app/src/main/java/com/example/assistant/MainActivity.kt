@@ -67,9 +67,9 @@ class MainActivity : Activity() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) tts?.setLanguage(Locale("ar"))
         }
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_PERMS)
-        }
+        val perms = mutableListOf(Manifest.permission.READ_CALENDAR, Manifest.permission.READ_CONTACTS)
+        if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        requestPermissions(perms.toTypedArray(), REQ_PERMS)
     }
 
     override fun onDestroy() {
@@ -89,6 +89,8 @@ class MainActivity : Activity() {
             For reminders, convert the requested time to epoch milliseconds using the current time above.
             Ask a short question if a required detail (time, number, name) is missing.
             If the user attaches a file, read it and answer their question about it.
+            Use find_contact to get a phone number from a name before sending a message or calling.
+            Use search_calendar to check the user's schedule before suggesting a time.
         """.trimIndent()
     }
 

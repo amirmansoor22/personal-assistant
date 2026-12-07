@@ -1,12 +1,18 @@
 package com.example.assistant
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
+import android.content.pm.PackageManager
 import android.provider.CalendarContract
+import android.provider.ContactsContract
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -64,6 +70,20 @@ object Tools {
             "Open a maps app to a destination.",
             JSONObject().put("destination", prop("STRING", "Place name or address")),
             listOf("destination")
+        ))
+        .put(tool(
+            "search_calendar",
+            "List the user's calendar events between two times. Use it before suggesting a free time.",
+            JSONObject()
+                .put("from_epoch_millis", prop("INTEGER", "Start of the period, Unix epoch milliseconds"))
+                .put("to_epoch_millis", prop("INTEGER", "End of the period, Unix epoch milliseconds")),
+            listOf("from_epoch_millis", "to_epoch_millis")
+        ))
+        .put(tool(
+            "find_contact",
+            "Find a contact by name and return their phone numbers.",
+            JSONObject().put("name", prop("STRING", "Full or partial contact name")),
+            listOf("name")
         ))
         .put(tool(
             "open_app",
@@ -133,6 +153,46 @@ object Tools {
                 launch(context, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(destination)}")), "Opened the maps app.")
             }
 
+            "search_calendar" -> {
+                if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) return "Calendar permission is not granted."
+                val from = input.getDouble("from_epoch_millis").toLong()
+                val to = input.getDouble("to_epoch_millis").toLong()
+                val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                    .appendPath(from.toString()).appendPath(to.toString()).build()
+                val cursor = context.contentResolver.query(
+                    uri,
+                    arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.EVENT_LOCATION),
+                    null, null, CalendarContract.Instances.BEGIN + " ASC"
+                ) ?: return "Could not read the calendar."
+                val lines = mutableListOf<String>()
+                cursor.use { c ->
+                    while (c.moveToNext() && lines.size < 20) {
+                        val title = c.getString(0) ?: "(no title)"
+                        val location = c.getString(2)?.takeIf { it.isNotBlank() }
+                        lines.add(title + " | " + formatTime(c.getLong(1)) + (location?.let { " | " + it } ?: ""))
+                    }
+                }
+                if (lines.isEmpty()) "No events in that period." else lines.joinToString("\n")
+            }
+
+            "find_contact" -> {
+                if (!hasPermission(context, Manifest.permission.READ_CONTACTS)) return "Contacts permission is not granted."
+                val name = input.getString("name")
+                val cursor = context.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
+                    arrayOf("%" + name + "%"), null
+                ) ?: return "Could not read contacts."
+                val lines = mutableListOf<String>()
+                cursor.use { c ->
+                    while (c.moveToNext() && lines.size < 10) {
+                        lines.add(c.getString(0) + ": " + c.getString(1))
+                    }
+                }
+                if (lines.isEmpty()) "No contact matches \"" + name + "\"." else lines.joinToString("\n")
+            }
+
             "open_app" -> {
                 val wanted = input.getString("app_name")
                 val pm = context.packageManager
@@ -152,6 +212,12 @@ object Tools {
             else -> "Unknown tool: $name"
         }
     }
+
+    private fun hasPermission(context: Context, permission: String): Boolean =
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun formatTime(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm, EEE", Locale.ENGLISH).format(Date(millis))
 
     private fun launch(context: Context, intent: Intent, okMessage: String): String {
         if (intent.resolveActivity(context.packageManager) == null) {
