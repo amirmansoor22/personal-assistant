@@ -1,12 +1,13 @@
 package com.example.assistant
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognizerIntent
 import android.text.InputType
 import android.text.method.ScrollingMovementMethod
-import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -14,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 
 class MainActivity : Activity() {
@@ -68,17 +70,49 @@ class MainActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        input = EditText(this).apply { hint = "Type a message" }
+        input = EditText(this).apply { hint = "Type or speak a message" }
         root.addView(input)
 
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val micButton = Button(this).apply {
+            text = "🎤"
+            setOnClickListener { startVoiceInput() }
+        }
         sendButton = Button(this).apply {
             text = "Send"
-            gravity = Gravity.CENTER
             setOnClickListener { onSend() }
         }
-        root.addView(sendButton)
+        row.addView(micButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(sendButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row)
 
         setContentView(root)
+    }
+
+    /** Opens the system speech recognizer. The recognized text goes into the input box so the user can check it before sending. */
+    private fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
+        }
+        if (intent.resolveActivity(packageManager) == null) {
+            appendLog("⚠️ Speech recognition is not available on this phone.")
+            return
+        }
+        startActivityForResult(intent, REQ_SPEECH)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SPEECH && resultCode == RESULT_OK) {
+            val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                input.setText(spoken)
+                input.setSelection(spoken.length)
+            }
+        }
     }
 
     private fun onSend() {
@@ -168,5 +202,9 @@ class MainActivity : Activity() {
 
     private fun appendLog(line: String) {
         log.append(line + "\n\n")
+    }
+
+    companion object {
+        private const val REQ_SPEECH = 1001
     }
 }

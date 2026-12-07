@@ -18,3 +18,6 @@ A small Android app that chats with Claude and can prepare alarms and calendar e
 - Not compiled in this environment (no Android SDK here). Expect to fix small build issues in Android Studio.
 - No voice input, no persistent chat history, no background automation.
 - Phase 2 would add an Accessibility Service for controlling other apps. That needs careful permissions and Play Store policy review.
+
+## Voice input
+Tap the 🎤 button, speak, then check the text in the input box and press Send. Uses the phone's built-in speech recognition, so it may need Google's speech service on the device.
