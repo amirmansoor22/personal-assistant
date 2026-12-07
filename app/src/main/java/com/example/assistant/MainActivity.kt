@@ -278,7 +278,7 @@ class MainActivity : Activity() {
             val m = displayList.getJSONObject(i)
             showBubble(m.getString("t"), m.getBoolean("u"))
         }
-        speakReplies = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("speak", false)
+        speakReplies = false // always off when the app opens; the user must turn it on
         updateTtsButton()
     }
 
@@ -294,7 +294,7 @@ class MainActivity : Activity() {
 
     private fun toggleSpeak() {
         speakReplies = !speakReplies
-        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("speak", speakReplies).apply()
+        if (!speakReplies) tts?.stop()
         updateTtsButton()
         Toast.makeText(this, if (speakReplies) "الرد الصوتي مفعّل" else "الرد الصوتي متوقف", Toast.LENGTH_SHORT).show()
     }
@@ -435,6 +435,7 @@ class MainActivity : Activity() {
         clearAttachment()
 
         input.setText("")
+        tts?.stop()
         addMessage(shownText, true)
         history.put(JSONObject().put("role", "user").put("parts", parts))
         busy = true
