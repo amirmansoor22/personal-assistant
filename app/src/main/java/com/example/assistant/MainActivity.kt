@@ -86,7 +86,7 @@ class MainActivity : Activity() {
         }
         topBar.addView(iconButton("＋") { newChat() })
         topBar.addView(TextView(this).apply {
-            text = "Assistant"
+            text = "مساعدي الخاص"
             textSize = 20f
             setTextColor(colorText)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
